@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+.ipynb_checkpoints/
+.DS_Store
+
+# only the top-level folders (hwr/data/ is source code)
+/data/
+/checkpoints/
+/logs/
