@@ -1,11 +1,13 @@
-"""Paths, image sizes and the character set."""
+"""Paths, image sizes, character set and training defaults."""
 import string
+from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = PROJECT_ROOT / "data"
 IAM_ROOT = DATA_ROOT / "iam"
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints"
+LOG_DIR = PROJECT_ROOT / "logs"
 
 # sizes are (height, width)
 PAGE_SIZE = (448, 320)    # page as fed to the paragraph model
@@ -21,3 +23,16 @@ IAM_PUNCTUATION = "!\"#&'()*+,-./:;?"
 CHARSET = " " + string.digits + string.ascii_letters + IAM_PUNCTUATION
 BLANK = 0
 NUM_CLASSES = len(CHARSET) + 1
+
+
+@dataclass
+class LocatorConfig:
+    epochs: int = 100
+    batch_size: int = 16
+    lr: float = 3e-4
+    weight_decay: float = 1e-5
+    stages: int = 1             
+    hidden: int = 64            # dense layers
+    dropout: float = 0.3
+    max_shift: float = 0.05     # augmentation: random shift
+    max_zoom: float = 0.1       # augmentation: random zoom in or out

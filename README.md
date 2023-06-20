@@ -1,8 +1,8 @@
 # Handwritten text extraction and translation
 
-A progressive approach for OCR which consists of stages like finding the handwritten region of a page, 
-splitting it into lines with OpenCV, recognizing each line with a CNN + BiLSTM trained with CTC, 
-and translating the recognised text with an attention-based encoder-decoder.
+The pipeline finds the handwritten region of a page, splits it into lines with OpenCV,
+recognises each line with a CNN + BiLSTM trained with CTC, and translates the recognised
+text with an attention-based encoder-decoder.
 
 ## Setup
 
@@ -32,3 +32,16 @@ python scripts/tune_line_segmentation.py
 ```
 
 which saves the best settings to `checkpoints/line_segmentation.json`.
+
+## Paragraph segmentation
+
+A small network finds the handwritten part of the page: the first layers of an
+ImageNet-pretrained ResNet-34, followed by two dense layers that output the box
+(x, y, w, h) as fractions of the page. It is trained with mean squared error:
+
+```bash
+python scripts/train_paragraph.py
+```
+
+Use `--help` to see all options (`--epochs 2 --max-items 16` for a quick run). Weights go to
+`checkpoints/paragraph.pt` and TensorBoard logs to `logs/`.
