@@ -45,3 +45,17 @@ python scripts/train_paragraph.py
 
 Use `--help` to see all options (`--epochs 2 --max-items 16` for a quick run). Weights go to
 `checkpoints/paragraph.pt` and TensorBoard logs to `logs/`.
+
+## Line recognition
+
+Each line is resized to 64 x 1024 and read by a CNN + BiLSTM. The CNN (again the first
+ResNet-34 layers) turns the line into a 128 x 8 x 256 feature map; each of the 256 columns
+is one time step for a two-layer bidirectional LSTM, which outputs scores over the 79
+characters plus the CTC blank. Training uses the CTC loss:
+
+```bash
+python scripts/train_recognizer.py
+```
+
+The checkpoint with the lowest character error rate (CER) on the validation split is kept
+in `checkpoints/recognizer.pt`.

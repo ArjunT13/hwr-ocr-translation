@@ -36,3 +36,18 @@ class LocatorConfig:
     dropout: float = 0.3
     max_shift: float = 0.05     # augmentation: random shift
     max_zoom: float = 0.1       # augmentation: random zoom in or out
+
+
+@dataclass
+class RecognizerConfig:
+    epochs: int = 95
+    batch_size: int = 16
+    lr: float = 3e-4
+    weight_decay: float = 1e-5
+    lr_patience: int = 5      
+    clip_norm: float = 5.0
+    stages: int = 2             # ResNet-34 stages used for features
+    lstm_hidden: int = 256
+    lstm_layers: int = 2
+    dropout: float = 0.3
+    augment: bool = True
