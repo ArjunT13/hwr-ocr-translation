@@ -61,6 +61,11 @@ def load_locator(path, device=None):
     return _load_model(path, "paragraph", ParagraphLocator, device)
 
 
+def load_recognizer(path, device=None):
+    from .models.recognizer import LineRecognizer
+    return _load_model(path, "recognizer", LineRecognizer, device)
+
+
 def count_parameters(model) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 

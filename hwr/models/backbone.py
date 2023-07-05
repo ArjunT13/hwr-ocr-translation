@@ -18,3 +18,10 @@ def resnet34_features(stages: int, pretrained: bool = True) -> nn.Sequential:
         gray_conv.weight.copy_(resnet.conv1.weight.sum(dim=1, keepdim=True))
     residual_stages = [resnet.layer1, resnet.layer2, resnet.layer3, resnet.layer4][:stages]
     return nn.Sequential(gray_conv, resnet.bn1, resnet.relu, resnet.maxpool, *residual_stages)
+
+
+def keep_width(stage: nn.Sequential) -> None:
+    block = stage[0]
+    block.conv1.stride = (2, 1)
+    if block.downsample is not None:
+        block.downsample[0].stride = (2, 1)

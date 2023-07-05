@@ -25,7 +25,7 @@ def to_rgb(image: np.ndarray) -> np.ndarray:
 
 def draw_boxes(image: np.ndarray, boxes, color=(255, 0, 0), thickness: int = 2, relative: bool = True,
                labels: Optional[Sequence[str]] = None) -> np.ndarray:
-    """Draw (x, y, w, h) boxes on an RGB copy of the image"""
+    """Draw (x, y, w, h) boxes on an RGB copy of the image."""
     out = to_rgb(image).copy()
     height, width = out.shape[:2]
     for i, (x, y, w, h) in enumerate(np.asarray(boxes, dtype=np.float64).reshape(-1, 4)):
@@ -39,10 +39,20 @@ def draw_boxes(image: np.ndarray, boxes, color=(255, 0, 0), thickness: int = 2, 
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
     return out
 
-#True-green and Predicted-Red
 def predicted_vs_target(inputs: np.ndarray, predicted: np.ndarray, target: np.ndarray) -> np.ndarray:
     pictures = []
     for image, p, t in zip(inputs, predicted, target):
         rgb = draw_boxes(draw_boxes(image, [t], color=(0, 170, 0)), [p], color=(220, 0, 0))
         pictures.append(rgb.transpose(2, 0, 1))
     return np.stack(pictures).astype(np.float32) / 255.0
+
+
+def lines_with_text(inputs: np.ndarray, texts: Sequence[str]) -> np.ndarray:
+    n, _, height, width = inputs.shape
+    out = np.ones((n, 1, 2 * height, width), dtype=np.float32)
+    for i, (image, text) in enumerate(zip(inputs, texts)):
+        out[i, 0, :height] = display_image(image) / 255.0
+        caption = np.full((height, width), 255, np.uint8)
+        cv2.putText(caption, text, (4, height // 2 + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, 0, 1, cv2.LINE_AA)
+        out[i, 0, height:] = caption / 255.0
+    return out
