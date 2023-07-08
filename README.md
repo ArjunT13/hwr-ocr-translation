@@ -59,3 +59,11 @@ python scripts/train_recognizer.py
 
 The checkpoint with the lowest character error rate (CER) on the validation split is kept
 in `checkpoints/recognizer.pt`.
+
+### Decoding
+
+Training uses greedy decoding (most likely class per time step). For evaluation and the
+final pipeline, `hwr/decoding/ctc.py` also offers a CTC prefix beam search
+(`decode(logits, "beam")`), and `hwr/decoding/spellcheck.py` can replace unknown words with
+the closest frequent English word (word counts from NLTK's Brown corpus, downloaded on
+first use).
