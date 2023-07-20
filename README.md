@@ -67,3 +67,24 @@ final pipeline, `hwr/decoding/ctc.py` also offers a CTC prefix beam search
 (`decode(logits, "beam")`), and `hwr/decoding/spellcheck.py` can replace unknown words with
 the closest frequent English word (word counts from NLTK's Brown corpus, downloaded on
 first use).
+
+## Full pipeline
+
+`pipeline/ocr.py` puts the three stages together:
+
+```python
+from pipeline.ocr import HandwritingOCR
+
+ocr = HandwritingOCR.from_checkpoints("checkpoints/paragraph.pt", "checkpoints/recognizer.pt", spellcheck=True)
+result = ocr("page.png")
+print(result.text)
+```
+
+Each stage can be evaluated on the IAM test split:
+
+```bash
+python scripts/evaluate.py paragraph                    # IoU of the predicted regions
+python scripts/evaluate.py lines                        # line boxes vs annotations
+python scripts/evaluate.py recognizer --decoder beam    # CER / WER per line
+python scripts/evaluate.py page --spellcheck            # CER / WER of the whole pipeline
+```
