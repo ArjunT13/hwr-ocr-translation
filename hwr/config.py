@@ -7,7 +7,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = PROJECT_ROOT / "data"
 IAM_ROOT = DATA_ROOT / "iam"
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints"
-LOG_DIR = PROJECT_ROOT / "logs"
 
 # sizes are (height, width)
 PAGE_SIZE = (448, 320)    # page as fed to the paragraph model
@@ -51,3 +50,17 @@ class RecognizerConfig:
     lstm_layers: int = 2
     dropout: float = 0.3
     augment: bool = True
+
+
+@dataclass
+class NMTConfig:
+    epochs: int = 20
+    batch_size: int = 64
+    lr: float = 1e-3
+    embed_dim: int = 256
+    hidden_dim: int = 512
+    dropout: float = 0.1
+    max_len: int = 30           # skip sentence pairs longer than this (in words)
+    min_freq: int = 1           # words seen fewer times become <unk>
+    val_fraction: float = 0.1   # held out for validation and BLEU
+    clip_norm: float = 1.0

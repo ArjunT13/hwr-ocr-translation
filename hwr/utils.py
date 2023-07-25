@@ -1,4 +1,4 @@
-"""Device selection, seeding, checkpoints and TensorBoard logging."""
+"""Device selection, seeding and checkpoints."""
 import random
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -69,31 +69,3 @@ def load_recognizer(path, device=None):
 def count_parameters(model) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-
-class TensorBoardLogger:
-    """Logs to TensorBoard, or does nothing if tensorboard isn't installed."""
-
-    def __init__(self, log_dir):
-        self.writer = None
-        try:
-            from torch.utils.tensorboard import SummaryWriter
-            self.writer = SummaryWriter(log_dir=str(log_dir))
-        except Exception as exc:
-            print(f"TensorBoard logging disabled ({exc.__class__.__name__}: {exc})")
-
-    def scalars(self, values: Dict[str, float], step: int) -> None:
-        if self.writer:
-            for key, value in values.items():
-                self.writer.add_scalar(key, value, step)
-
-    def images(self, tag: str, images, step: int) -> None:
-        if self.writer:
-            self.writer.add_images(tag, images, step)
-
-    def text(self, tag: str, text: str, step: int) -> None:
-        if self.writer:
-            self.writer.add_text(tag, text, step)
-
-    def close(self) -> None:
-        if self.writer:
-            self.writer.close()
