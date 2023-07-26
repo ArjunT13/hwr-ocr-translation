@@ -1,8 +1,6 @@
-"""
-Full OCR pipeline
-"""
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -13,9 +11,32 @@ from hwr.decoding.ctc import decode, greedy_decode
 from hwr.segmentation.lines import LineSegmentationParams, detect_lines
 from hwr.utils import get_device, load_locator, load_recognizer
 
-from .types import LineResult, PageResult
+PixelBox = Tuple[int, int, int, int]   # x, y, w, h on the page
 
-DEFAULT_LINE_PARAMS = CHECKPOINT_DIR / "line_segmentation.json"
+
+@dataclass
+class LineResult:
+    box: PixelBox
+    image: np.ndarray             # the crop that was read
+    text: str                     # final text (beam search + spell-check if enabled)
+    greedy: str = ""              # greedy decoding
+    beam: Optional[str] = None    # beam search decoding
+
+
+@dataclass
+class PageResult:
+    page: np.ndarray
+    paragraph_box: PixelBox
+    lines: List[LineResult] = field(default_factory=list)
+    debug: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(line.text for line in self.lines)
+
+    @property
+    def line_boxes(self) -> List[PixelBox]:
+        return [line.box for line in self.lines]
 
 
 @torch.no_grad()
@@ -36,11 +57,7 @@ class HandwritingOCR:
         self.device = device or get_device("auto")
         self.recognizer = recognizer.to(self.device).eval()
         self.locator = locator.to(self.device).eval() if locator is not None else None
-        if line_params is None:
-            # use the tuned settings if tune_line_segmentation.py has been run
-            line_params = (LineSegmentationParams.load(DEFAULT_LINE_PARAMS) if DEFAULT_LINE_PARAMS.exists()
-                           else LineSegmentationParams())
-        self.line_params = line_params
+        self.line_params = line_params or LineSegmentationParams()
         self.decoder = decoder
         self.beam_width = beam_width
         self.spellchecker = spellchecker
@@ -49,7 +66,8 @@ class HandwritingOCR:
 
     @classmethod
     def from_checkpoints(cls, locator_checkpoint=None, recognizer_checkpoint=CHECKPOINT_DIR / "recognizer.pt",
-                         device=None, spellcheck: bool = False, line_params_path=None, **kwargs):
+                         device=None, spellcheck: bool = False, **kwargs):
+        """Without a locator checkpoint the whole page is segmented into lines."""
         device = device or get_device("auto")
         locator = None
         if locator_checkpoint is not None:
@@ -61,8 +79,6 @@ class HandwritingOCR:
         if spellcheck:
             from hwr.decoding.spellcheck import SpellChecker
             spellchecker = SpellChecker.from_nltk()
-        if line_params_path is not None:
-            kwargs["line_params"] = LineSegmentationParams.load(line_params_path)
         return cls(recognizer, locator, device=device, spellchecker=spellchecker, **kwargs)
 
     def find_region(self, page: np.ndarray) -> Box:

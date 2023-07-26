@@ -9,5 +9,5 @@ description = "Handwritten text extraction with attention-based neural machine t
 requires-python = ">=3.9"
 
 [tool.setuptools.packages.find]
-include = ["hwr*", "pipeline*"]
+include = ["hwr*", "nmt*", "pipeline*"]
 

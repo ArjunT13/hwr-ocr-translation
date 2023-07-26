@@ -1,6 +1,6 @@
 numpy
 opencv-python
+Pillow>=9.1
 torch>=2.0
 torchvision>=0.15
-tensorboard
 nltk

@@ -17,19 +17,11 @@ from hwr import config
 from hwr.data.batching import collate_lines, split_targets
 from hwr.data.iam import LineDataset
 from hwr.data.transforms import LineTransform, decode_classes
-from hwr.decoding.ctc import greedy_decode
+from hwr.decoding.ctc import decode
 from hwr.losses import CTCLoss
 from hwr.metrics import cer, wer
 from hwr.models.recognizer import LineRecognizer
-from hwr.utils import (
-    TensorBoardLogger,
-    count_parameters,
-    get_device,
-    load_checkpoint,
-    save_checkpoint,
-    set_seed,
-)
-from hwr.viz import lines_with_text
+from hwr.utils import count_parameters, get_device, load_checkpoint, save_checkpoint, set_seed
 
 
 def str2bool(s: str) -> bool:
@@ -52,13 +44,11 @@ def parse_args(argv=None):
     parser.add_argument("--data-root", default=str(config.IAM_ROOT))
     parser.add_argument("--checkpoint", default=str(config.CHECKPOINT_DIR / "recognizer.pt"))
     parser.add_argument("--resume", default=None, help="start from the weights in this checkpoint")
-    parser.add_argument("--log-dir", default=str(config.LOG_DIR / "recognizer"))
     parser.add_argument("--device", default="auto")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-items", type=int, default=None, help="use only the first N lines of each split")
     parser.add_argument("--no-pretrained", action="store_true", help="don't download the ImageNet weights")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--image-every", type=int, default=5, help="log decoded examples every N epochs")
     return parser.parse_args(argv)
 
 
@@ -81,7 +71,7 @@ def loader(args, split: str, train: bool) -> DataLoader:
     )
 
 
-def run_epoch(model, data, criterion, device, optimizer=None, clip_norm=None):
+def run_epoch(model, data, criterion, device, optimizer=None, clip_norm=None, decoder="greedy"):
     is_train = optimizer is not None
     model.train(is_train)
 
@@ -89,7 +79,6 @@ def run_epoch(model, data, criterion, device, optimizer=None, clip_norm=None):
     n_samples = 0
     predictions = []
     references = []
-    example = None
 
     with torch.set_grad_enabled(is_train):
         for images, targets, lengths in data:
@@ -109,17 +98,13 @@ def run_epoch(model, data, criterion, device, optimizer=None, clip_norm=None):
             total_loss += loss.item() * batch_size
             n_samples += batch_size
 
-            decoded = greedy_decode(logits.detach().float().cpu().numpy())
             if not is_train:
-                predictions.extend(decoded)
+                predictions.extend(decode(logits.float().cpu().numpy(), decoder))
                 for t in split_targets(targets, lengths):
                     references.append(decode_classes(t))
 
-            if example is None:
-                example = (images[:4].detach().cpu().numpy(), decoded[:4])
-
     avg_loss = total_loss / max(1, n_samples)
-    return avg_loss, predictions, references, example
+    return avg_loss, predictions, references
 
 
 def main(argv=None):
@@ -161,36 +146,21 @@ def main(argv=None):
         patience=args.lr_patience,
     )
     criterion = CTCLoss()
-    logger = TensorBoardLogger(args.log_dir)
 
     best_cer = float("inf")
 
     for epoch in range(args.epochs):
         t0 = time.time()
-        train_loss, _, _, _ = run_epoch(
+        train_loss, _, _ = run_epoch(
             model, train_loader, criterion, device, optimizer, args.clip_norm
         )
-        val_loss, predictions, references, example = run_epoch(
+        val_loss, predictions, references = run_epoch(
             model, val_loader, criterion, device
         )
 
         val_cer = cer(predictions, references)
         val_wer = wer(predictions, references)
         scheduler.step(val_cer)
-
-        logger.scalars(
-            {
-                "loss/train": train_loss,
-                "loss/val": val_loss,
-                "cer/val": val_cer,
-                "wer/val": val_wer,
-                "lr": optimizer.param_groups[0]["lr"],
-            },
-            epoch,
-        )
-
-        if args.image_every and epoch % args.image_every == 0 and example is not None:
-            logger.images("decoded/val", lines_with_text(*example), epoch)
 
         saved_tag = ""
         if val_cer < best_cer:
@@ -217,17 +187,16 @@ def main(argv=None):
     if Path(args.checkpoint).exists():
         best_ckpt = load_checkpoint(args.checkpoint)
         model.load_state_dict(best_ckpt["model"])
-        test_loss, predictions, references, _ = run_epoch(
-            model, test_loader, criterion, device
-        )
-        test_cer = cer(predictions, references)
-        test_wer = wer(predictions, references)
-        print(
-            f"best checkpoint on test: CTC {test_loss:.3f}  CER {test_cer:.4f}  "
-            f"WER {test_wer:.4f}  (greedy decoding)"
-        )
-
-    logger.close()
+        for decoder in ("greedy", "beam"):
+            test_loss, predictions, references = run_epoch(
+                model, test_loader, criterion, device, decoder=decoder
+            )
+            test_cer = cer(predictions, references)
+            test_wer = wer(predictions, references)
+            print(
+                f"best checkpoint on test ({decoder}): CTC {test_loss:.3f}  "
+                f"CER {test_cer:.4f}  WER {test_wer:.4f}"
+            )
 
 
 if __name__ == "__main__":

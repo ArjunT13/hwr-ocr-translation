@@ -4,6 +4,7 @@ Boxes are (x, y, w, h): `Box` in fractions of the image size, `PixelBox` in pixe
 from __future__ import annotations
 
 import html
+import math
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,11 +127,6 @@ def pixels_to_box(box: Sequence[int], width: int, height: int) -> Box:
     return (x / width, y / height, w / width, h / height)
 
 
-def crop(image: np.ndarray, box: Sequence[float]) -> np.ndarray:
-    x, y, w, h = box_to_pixels(box, image.shape[1], image.shape[0])
-    return image[y:y + h, x:x + w]
-
-
 def union_box(boxes: Sequence[Sequence[int]]) -> Optional[PixelBox]:
     if not boxes:
         return None
@@ -158,94 +154,50 @@ def decode_classes(classes: Sequence[int]) -> str:
     return "".join(CHARSET[int(c) - 1] for c in classes if 1 <= int(c) <= len(CHARSET))
 
 
-class _Randomised:
-    def __init__(self, seed: Optional[int] = None):
-        self._own_rng = random.Random(seed) if seed is not None else None
-
-    @property
-    def rng(self):
-        return self._own_rng if self._own_rng is not None else random
-
-
-def _jitter_contrast(gray: np.ndarray, rng, strength: float = 0.25) -> np.ndarray:
-    alpha = rng.uniform(1.0 - strength, 1.0 + strength)
-    beta = rng.uniform(-30, 30)
-    mean = float(gray.mean())
-    return np.clip((gray.astype(np.float32) - mean) * alpha + mean + beta, 0, 255).astype(np.uint8)
-
 #(page canvas, region box) -> (model input, target box).
-class PageTransform(_Randomised):
-    def __init__(self, augment: bool = False, max_shift: float = 0.05, max_zoom: float = 0.1,
-                 seed: Optional[int] = None):
+class PageTransform:
+    def __init__(self, augment: bool = False, max_shift: float = 0.05, max_zoom: float = 0.1):
         self.augment = augment
         self.max_shift = max_shift
         self.max_zoom = max_zoom
-        super().__init__(seed)
 
     def __call__(self, canvas: np.ndarray, box: Sequence[float]):
-        box = tuple(float(v) for v in np.asarray(box, dtype=np.float64).reshape(-1)[:4])
+        box = tuple(float(v) for v in box)
         if self.augment:
+            # random zoom and shift (a random crop), moving the box along with the page
             H, W = canvas.shape
-            zoom = self.rng.uniform(1.0 - self.max_zoom, 1.0 + self.max_zoom)
-            dx = self.rng.uniform(-self.max_shift, self.max_shift)
-            dy = self.rng.uniform(-self.max_shift, self.max_shift)
-            # zoom around the centre, then shift: u' = zoom * u + (1 - zoom) / 2 + d
+            zoom = random.uniform(1.0 - self.max_zoom, 1.0 + self.max_zoom)
+            dx = random.uniform(-self.max_shift, self.max_shift)
+            dy = random.uniform(-self.max_shift, self.max_shift)
             matrix = np.array([[zoom, 0, (1 - zoom) * W / 2 + dx * W],
                                [0, zoom, (1 - zoom) * H / 2 + dy * H]], dtype=np.float32)
             canvas = cv2.warpAffine(canvas, matrix, (W, H), flags=cv2.INTER_LINEAR, borderValue=255)
             x, y, w, h = box
             box = clip_box((zoom * x + (1 - zoom) / 2 + dx, zoom * y + (1 - zoom) / 2 + dy, zoom * w, zoom * h))
-            canvas = _jitter_contrast(canvas, self.rng)
         return normalize(canvas), np.asarray(box, dtype=np.float32)
 
-#(line canvas, transcription) -> (model input, class ids).
-class LineTransform(_Randomised):
-    def __init__(self, augment: bool = False, size: Tuple[int, int] = LINE_SIZE, seed: Optional[int] = None):
+
+def slant_and_rotate(image: np.ndarray, slant: float, degrees: float) -> np.ndarray:
+    # the output is made large enough to hold the whole result, so nothing gets cut off
+    h, w = image.shape
+    a = math.radians(degrees)
+    linear = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]) @ np.array([[1.0, slant], [0.0, 1.0]])
+    corners = np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=np.float64) @ linear.T
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    matrix = np.hstack([linear, -low[:, None]]).astype(np.float32)
+    size = (int(math.ceil(high[0] - low[0])), int(math.ceil(high[1] - low[1])))
+    return cv2.warpAffine(image, matrix, size, flags=cv2.INTER_LINEAR, borderValue=255)
+
+
+#(line image, transcription) -> (model input, class ids).
+class LineTransform:
+    def __init__(self, augment: bool = False, size: Tuple[int, int] = LINE_SIZE):
         self.augment = augment
         self.size = (int(size[0]), int(size[1]))
-        super().__init__(seed)
 
-    def _distort(self, canvas: np.ndarray) -> np.ndarray:
-        rng = self.rng
-        H, W = canvas.shape
-        rows = np.flatnonzero((canvas < 200).any(axis=1))
-        cols = np.flatnonzero((canvas < 200).any(axis=0))
-        if len(rows) == 0:
-            return canvas
-        x1, x2, y1, y2 = cols[0], cols[-1] + 1, rows[0], rows[-1] + 1
-        centre = np.array([(x1 + x2) / 2, (y1 + y2) / 2])
-        slant = rng.uniform(-0.3, 0.3)
-        angle = np.deg2rad(rng.uniform(-1.0, 1.0))
-        rotate = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
-        linear = rotate @ np.array([[1.0, slant], [0.0, 1.0]]) @ np.diag([rng.uniform(0.85, 1.0),
-                                                                          rng.uniform(0.85, 1.0)])
-        corners = np.array([[x1, y1], [x2, y1], [x1, y2], [x2, y2]], dtype=np.float64) - centre
-        moved = corners @ linear.T
-        extent = moved.max(axis=0) - moved.min(axis=0)
-        b = 2
-        room = np.array([W - 2 * b, H - 2 * b], dtype=np.float64)
-        if (extent > room).any():
-            linear = linear * float((room / np.maximum(extent, 1e-6)).min())
-            moved = corners @ linear.T
-        l, h = -moved.min(axis=0), room - moved.max(axis=0)   # where the centre can go
-        target = np.array([centre[0] + rng.uniform(-0.01, 0.01) * W, centre[1] + rng.uniform(-2, 2)])
-        target = np.clip(target, l + b, h + b)
-        offset = target - linear @ centre
-        matrix = np.hstack([linear, offset[:, None]]).astype(np.float32)
-        canvas = cv2.warpAffine(canvas, matrix, (W, H), flags=cv2.INTER_LINEAR, borderValue=255)
-        thickness = rng.random()
-        if thickness < 0.2:
-            canvas = cv2.erode(canvas, np.ones((2, 2), np.uint8))    
-        elif thickness < 0.4:
-            canvas = cv2.dilate(canvas, np.ones((2, 2), np.uint8)) 
-        if rng.random() < 0.2:
-            canvas = cv2.GaussianBlur(canvas, (3, 3), 0)
-        return _jitter_contrast(canvas, rng)
-
-    def __call__(self, canvas: np.ndarray, text: str):
-        canvas = np.asarray(canvas)
-        if canvas.shape[:2] != self.size:
-            canvas, _ = fit_to_canvas(to_gray(canvas), self.size, anchor="left", margin=LINE_MARGIN)
+    def __call__(self, image: np.ndarray, text: str):
+        image = to_gray(image)
         if self.augment:
-            canvas = self._distort(canvas)
+            image = slant_and_rotate(image, random.uniform(-0.3, 0.3), random.uniform(-1.5, 1.5))
+        canvas, _ = fit_to_canvas(image, self.size, anchor="left", margin=LINE_MARGIN)
         return normalize(canvas), encode_text(text)

@@ -1,16 +1,9 @@
 """
 Line segmentation using OpenCV.
-
-Resizes the region to WORK_WIDTH first so kernel sizes and thresholds behave
-consistently across different page resolutions. Then binarizes, dilates
-horizontally to merge words into lines, extracts contours, and cleans up the
-resulting boxes (tightening, merging split lines, splitting touching lines, padding).
 """
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
@@ -25,61 +18,19 @@ PixelBox = Tuple[int, int, int, int]
 @dataclass
 class LineSegmentationParams:
     threshold: int = 80
-    method: str = "fixed"  # "fixed", "otsu", or "adaptive"
     kernel_width: int = 50
     kernel_height: int = 3
     iterations: int = 1
     min_width: int = 20
     min_height: int = 8
-    merge_overlap: float = 0.5  # set to 0 to disable merging
-    split_tall: float = 1.7     # set to 0 to disable splitting
+    merge_overlap: float = 0.5  # merge boxes on the same line (0 = off)
     pad: float = 0.15           # fraction of median line height
-
-    @classmethod
-    def load(cls, path) -> "LineSegmentationParams":
-        with open(path) as f:
-            data = json.load(f)
-
-        valid_fields = {}
-        for k, v in data.items():
-            if k in cls.__dataclass_fields__:
-                valid_fields[k] = v
-        return cls(**valid_fields)
-
-    def save(self, path) -> None:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "w") as f:
-            json.dump(asdict(self), f, indent=2)
 
 
 def binarize(gray: np.ndarray, params: LineSegmentationParams) -> np.ndarray:
-    if params.method == "fixed":
-        _, binary = cv2.threshold(gray, params.threshold, 255, cv2.THRESH_BINARY_INV)
-        return binary
-
-    if params.method == "otsu":
-        flags = cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
-        _, binary = cv2.threshold(gray, 0, 255, flags)
-        return binary
-
-    if params.method == "adaptive":
-        # block size needs to be odd and >= 3
-        block_size = min(gray.shape) // 20
-        if block_size % 2 == 0:
-            block_size += 1
-        block_size = max(3, block_size)
-
-        return cv2.adaptiveThreshold(
-            gray,
-            255,
-            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY_INV,
-            block_size,
-            15,
-        )
-
-    raise ValueError(f"Unknown threshold method: {params.method!r}")
+    # ink (darker than the threshold) becomes white, paper black
+    _, binary = cv2.threshold(gray, params.threshold, 255, cv2.THRESH_BINARY_INV)
+    return binary
 
 
 def dilate(binary: np.ndarray, params: LineSegmentationParams) -> np.ndarray:
@@ -141,94 +92,6 @@ def merge_same_line(boxes: List[PixelBox], overlap: float) -> List[PixelBox]:
     return boxes
 
 
-def _valley_cuts(profile: np.ndarray, median_h: float, n_cuts: int) -> List[int]:
-    h = len(profile)
-    if h == 0:
-        return []
-
-    margin = max(1, int(0.5 * median_h))
-    available = np.ones(h, dtype=bool)
-    available[:margin] = False
-    available[max(margin, h - margin):] = False
-
-    peak = float(profile.max())
-    cuts: List[int] = []
-
-    for _ in range(n_cuts):
-        candidates = np.flatnonzero(available)
-        if len(candidates) == 0:
-            break
-
-        best_row = int(candidates[np.argmin(profile[candidates])])
-        if profile[best_row] > 0.5 * peak:
-            # not really a valley, stop splitting
-            break
-
-        # expand across the flat bottom of the valley and cut in the middle
-        limit = profile[best_row] * 1.1 + 1
-        lo = best_row
-        hi = best_row
-        while lo - 1 >= 0 and available[lo - 1] and profile[lo - 1] <= limit:
-            lo -= 1
-        while hi + 1 < h and available[hi + 1] and profile[hi + 1] <= limit:
-            hi += 1
-
-        cut = (lo + hi) // 2
-        cuts.append(cut)
-
-        # block off nearby rows so we don't make two cuts right next to each other
-        pad = int(0.8 * median_h)
-        available[max(0, cut - pad):cut + pad + 1] = False
-
-    return sorted(cuts)
-
-
-def split_tall_boxes(boxes: List[PixelBox], binary: np.ndarray, factor: float) -> List[PixelBox]:
-    if len(boxes) < 3:
-        return boxes
-
-    median_h = float(np.median([b[3] for b in boxes]))
-    if median_h <= 0:
-        return boxes
-
-    result: List[PixelBox] = []
-    for box in boxes:
-        x, y, w, h = box
-        if h <= factor * median_h:
-            result.append(box)
-            continue
-
-        # smooth the row-wise ink counts a bit before looking for valleys
-        profile = (binary[y:y + h, x:x + w] > 0).sum(axis=1).astype(np.float32)
-        profile = np.convolve(profile, np.ones(5) / 5, mode="same")
-
-        n_cuts = max(1, int(round(h / (1.3 * median_h))) - 1)
-        cuts = _valley_cuts(profile, median_h, n_cuts)
-        edges = [0] + cuts + [h]
-
-        segments = [[edges[i], edges[i + 1]] for i in range(len(edges) - 1)]
-
-        # absorb tiny slivers (usually stray descenders) into a neighboring segment
-        i = 0
-        while len(segments) > 1 and i < len(segments):
-            top, bottom = segments[i]
-            if bottom - top < 0.3 * median_h:
-                if i > 0:
-                    segments[i - 1][1] = bottom
-                else:
-                    segments[1][0] = top
-                segments.pop(i)
-            else:
-                i += 1
-
-        for top, bottom in segments:
-            tight = _tight_box(binary, (x, y + top, w, bottom - top))
-            if tight is not None:
-                result.append(tight)
-
-    return result
-
-
 def _clip(box: PixelBox, width: int, height: int) -> PixelBox:
     x, y, w, h = box
     x1 = max(0, x)
@@ -268,7 +131,8 @@ def find_line_boxes(
         if tight is not None and tight[2] * tight[3] >= 4:  # ignore tiny specks
             boxes.append(tight)
 
-    # merge before size filtering so dots/short words get attached to their line first
+    # a word gap wider than the kernel splits a line; merge the pieces back
+    # (before the size filter, so dots and short words join their line)
     if params.merge_overlap > 0:
         boxes = merge_same_line(boxes, params.merge_overlap)
 
@@ -276,9 +140,6 @@ def find_line_boxes(
         b for b in boxes
         if b[2] >= params.min_width and b[3] >= params.min_height
     ]
-
-    if params.split_tall > 0:
-        boxes = split_tall_boxes(boxes, binary, params.split_tall)
 
     if boxes and params.pad > 0:
         median_h = float(np.median([b[3] for b in boxes]))

@@ -1,12 +1,5 @@
 #!/usr/bin/env python
 """Train the English -> Hindi attention GRU translation model.
-
-Input is a tab-separated file with the English sentence in one column and the Hindi one in
-another (hin.txt from manythings.org/anki works as it is). 10% of the pairs are held out;
-after every epoch the validation loss and BLEU (greedy decoding) are printed, and the
-checkpoint with the lowest validation loss is kept.
-
-    python scripts/train_nmt.py --pairs data/hin.txt
 """
 import argparse
 import sys
