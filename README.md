@@ -1,107 +1,148 @@
-# Handwritten text extraction and translation
 
-The pipeline finds the handwritten region of a page, splits it into lines with OpenCV,
-recognises each line with a CNN + BiLSTM trained with CTC, and translates the recognised
-text with an attention-based encoder-decoder.
+# Handwritten Text Extraction and Translation
+
+This project extracts handwritten text from a document, converts it into digital text and translates it from English to Hindi.
+
+The OCR pipeline consists of three main stages: paragraph segmentation, line segmentation and handwritten text recognition. OpenCV is used for line segmentation, while the recognition model uses a CNN with a bidirectional LSTM and CTC loss. The extracted text is then passed to an attention-based encoder-decoder for translation.
 
 ## Setup
+
+Install the required dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Data
+## Dataset
 
-The models are trained on the [IAM Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-handwriting-database).
+The OCR models are trained on the [IAM Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-handwriting-database), which contains handwritten English text from different writers.
 
-## Line segmentation
+## Line Segmentation
 
-Lines are found with OpenCV: an inverted binary threshold at 80, a dilation with a wide
-flat kernel so the words of a line merge, and one box per contour, tightened to the ink
-(`hwr/segmentation/lines.py`).
+Line segmentation is done using OpenCV. The image is first converted to a binary image using an inverted threshold of 80. A horizontal dilation kernel is then used to connect words belonging to the same line. Contours are extracted from the resulting image, and their bounding boxes are adjusted to fit the handwritten text.
 
-## Paragraph segmentation
+The implementation can be found in `hwr/segmentation/lines.py`.
 
-A small network finds the handwritten part of the page: the first layers of an
-ImageNet-pretrained ResNet-34, followed by two dense layers that output the box
-(x, y, w, h) as fractions of the page. It is trained with mean squared error:
+## Paragraph Segmentation
+
+Before extracting individual lines, we need to identify the handwritten region of the document.
+
+For this, the initial layers of a pretrained ResNet-34 are used as a feature extractor, followed by two fully connected layers. The model predicts the bounding box of the handwritten region as four normalised coordinates (x, y, w, h) and is trained using mean squared error.
+
+To train the model:
 
 ```bash
 python scripts/train_paragraph.py
 ```
 
-Use `--help` to see all options (`--epochs 2 --max-items 16` for a quick run). Weights go to
-`checkpoints/paragraph.pt`.
+For a quick test run:
 
-## Line recognition
+```bash
+python scripts/train_paragraph.py --epochs 2 --max-items 16
+```
 
-Each line is resized to 64 x 1024 and read by a CNN + BiLSTM. The CNN (again the first
-ResNet-34 layers) turns the line into a 128 x 8 x 256 feature map; each of the 256 columns
-is one time step for a two-layer bidirectional LSTM, which outputs scores over the 79
-characters plus the CTC blank. Training uses the CTC loss:
+The trained model is saved to `checkpoints/paragraph.pt`.
+
+## Handwritten Text Recognition
+
+The recognition model consists of a CNN followed by a two-layer bidirectional LSTM.
+
+Each line image is resized to 64 x 1024 before being passed through the CNN. The resulting feature map has dimensions 128 x 8 x 256. Its columns are treated as a sequence of 256 time steps and passed to the BiLSTM, which predicts one of 79 characters or a CTC blank at each step.
+
+CTC loss is used during training since the exact alignment between characters and their positions in the image is not known.
 
 ```bash
 python scripts/train_recognizer.py
 ```
 
-The checkpoint with the lowest character error rate (CER) on the validation split is kept
-in `checkpoints/recognizer.pt` and scored on the test lines at the end, with greedy and with
-beam search decoding.
+The model with the lowest character error rate (CER) on the validation set is saved to `checkpoints/recognizer.pt`. Once training is complete, the model is evaluated on the test set using both greedy and beam search decoding.
 
-### Decoding
+### Decoding and Spell Checking
 
-Greedy decoding takes the most likely class at each time step. `hwr/decoding/ctc.py` also
-has a CTC prefix beam search (`decode(logits, "beam")`), and `hwr/decoding/spellcheck.py`
-replaces unknown words with the closest frequent English word (word counts from NLTK's
-Brown corpus, downloaded on first use).
+Two decoding methods are implemented:
 
-## Full pipeline
+- Greedy decoding
+- CTC prefix beam search
 
-`pipeline/ocr.py` puts the three stages together:
+An optional spell checker is also included to correct incorrectly recognised words. It uses word frequencies from NLTK's Brown corpus, which is downloaded on the first run.
+
+The decoding and spell-checking implementations are available in `hwr/decoding/`.
+
+## Running the OCR Pipeline
+
+Once both models have been trained, the complete OCR pipeline can be used as follows:
 
 ```python
 from pipeline.ocr import HandwritingOCR
 
-ocr = HandwritingOCR.from_checkpoints("checkpoints/paragraph.pt", "checkpoints/recognizer.pt", spellcheck=True)
+ocr = HandwritingOCR.from_checkpoints(
+    "checkpoints/paragraph.pt",
+    "checkpoints/recognizer.pt",
+    spellcheck=True
+)
+
 result = ocr("page.png")
 print(result.text)
 ```
 
-## Digitised page
+This identifies the handwritten region, extracts individual lines and returns the recognised text.
 
-`pipeline/render.py` erases the handwriting and writes the recognised text in its place:
+## Generating the Digitised Document
+
+The recognised text can also be placed back onto the original document in place of the handwriting.
 
 ```python
 import cv2
 from pipeline.render import render_page
 
-image = render_page(result, "/System/Library/Fonts/Supplemental/Arial.ttf")
+image = render_page(
+    result,
+    "/System/Library/Fonts/Supplemental/Arial.ttf"
+)
+
 cv2.imwrite("digitised.png", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
 ```
 
-Any .ttf/.ttc font works for English. For Hindi use a font with Devanagari, e.g.
-`/System/Library/Fonts/Kohinoor.ttc` on macOS or Noto Sans Devanagari, and Pillow's Raqm
-layout engine; check with `python -c "from PIL import features; print(features.check('raqm'))"`
-(on macOS, `brew install fribidi` if it prints False).
+Any suitable TrueType font can be used for English. For Hindi, use a font that supports Devanagari, such as Kohinoor or Noto Sans Devanagari.
 
-## Translation (English to Hindi)
+Hindi rendering also requires Pillow with Raqm support. This can be checked using:
 
-The recognised text is translated with a GRU encoder-decoder with attention, trained on
-English-Hindi sentence pairs in a tab-separated file (for example `hin.txt` from
-[manythings.org/anki](https://www.manythings.org/anki/)). Sentences are lower-cased and
-stripped of quotes, digits and punctuation before training.
+```bash
+python -c "from PIL import features; print(features.check('raqm'))"
+```
+
+On macOS, FriBidi can be installed using:
+
+```bash
+brew install fribidi
+```
+
+## English to Hindi Translation
+
+For translation, a GRU-based encoder-decoder with an attention mechanism is used.
+
+The model is trained on English-Hindi sentence pairs, which can be obtained from [ManyThings](https://www.manythings.org/anki/). The sentences are converted to lowercase, and quotes, digits and punctuation are removed during preprocessing.
+
+To train the translation model:
 
 ```bash
 python scripts/train_nmt.py --pairs data/hin.txt
 ```
 
-10% of the pairs are held out; the validation loss and BLEU are printed after every epoch
-and the best checkpoint is saved to `checkpoints/en-hi.pt`. To put the translation on the
-page:
+10% of the dataset is reserved for validation. The validation loss and BLEU score are calculated after each epoch, and the best model is saved to `checkpoints/en-hi.pt`.
+
+The extracted text can then be translated and rendered onto the original document:
 
 ```python
 from nmt.translate import Translator
 
-hindi = Translator.load("checkpoints/en-hi.pt").translate(result.text)
-image = render_page(result, "/System/Library/Fonts/Kohinoor.ttc", lang="hi", translated_text=hindi)
+translator = Translator.load("checkpoints/en-hi.pt")
+hindi = translator.translate(result.text)
+
+image = render_page(
+    result,
+    "/System/Library/Fonts/Kohinoor.ttc",
+    lang="hi",
+    translated_text=hindi
+)
 ```
